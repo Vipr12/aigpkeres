@@ -7,6 +7,11 @@ examples/test.py
 results/
 tmp/
 
+# SB3 / local training outputs under log_dir (checkpoints, logs, dashboards; regenerated at runtime)
+log_dir/**
+!log_dir/dynamics_ckpt/
+!log_dir/dynamics_ckpt/README.md
+
 # Learning results
 experiments/learning/results/save-*
 

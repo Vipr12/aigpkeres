@@ -1,0 +1,6 @@
+# Optional: DCL / MAVLink interface + vision training (install on top of base env)
+mavsdk>=2.6.0
+opencv-python-headless>=4.8.0
+ultralytics>=8.1.0
+albumentations>=1.4.0
+torch>=2.0.0

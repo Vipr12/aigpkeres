@@ -133,13 +133,24 @@ class BaseAviary(gym.Env):
         self.VISION_ATTR = vision_attributes
         if self.VISION_ATTR:
             self.IMG_RES = np.array([64, 48])
-            self.IMG_FRAME_PER_SEC = 24
-            self.IMG_CAPTURE_FREQ = int(self.PYB_FREQ/self.IMG_FRAME_PER_SEC)
+            #### Snap capture period to whole control intervals ################
+            # Original fixed 24Hz assumed PYB_FREQ divisible by capture freq in
+            # a way that matches PYB_STEPS_PER_CTRL; e.g. ctrl_freq=30, pyb=240
+            # yields steps=8 but int(240/24)=10 -> misaligned. Align capture to
+            # the nearest valid multiple of PYB_STEPS_PER_CTRL.
+            target_fps = 24.0
+            raw_cap = max(1, int(round(self.PYB_FREQ / target_fps)))
+            st = self.PYB_STEPS_PER_CTRL
+            self.IMG_CAPTURE_FREQ = max(st, int(round(raw_cap / st)) * st)
+            self.IMG_FRAME_PER_SEC = float(self.PYB_FREQ) / float(self.IMG_CAPTURE_FREQ)
             self.rgb = np.zeros(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0], 4)))
             self.dep = np.ones(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0])))
             self.seg = np.zeros(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0])))
-            if self.IMG_CAPTURE_FREQ%self.PYB_STEPS_PER_CTRL != 0:
-                print("[ERROR] in BaseAviary.__init__(), PyBullet and control frequencies incompatible with the desired video capture frame rate ({:f}Hz)".format(self.IMG_FRAME_PER_SEC))
+            if self.IMG_CAPTURE_FREQ % self.PYB_STEPS_PER_CTRL != 0:
+                print(
+                    "[ERROR] in BaseAviary.__init__(), internal vision capture alignment failed "
+                    f"(IMG_CAPTURE_FREQ={self.IMG_CAPTURE_FREQ}, PYB_STEPS_PER_CTRL={st})"
+                )
                 exit()
             if self.RECORD:
                 for i in range(self.NUM_DRONES):
@@ -214,7 +225,8 @@ class BaseAviary(gym.Env):
         self._updateAndStoreKinematicInformation()
         #### Start video recording #################################
         self._startVideoRecording()
-        self.passing_flag = [False, False, False, False]
+        self._passing_flag_len = 4
+        self.passing_flag = [False] * self._passing_flag_len
 
     ################################################################################
 
@@ -253,7 +265,7 @@ class BaseAviary(gym.Env):
         #### Return the initial observation ########################
         initial_obs = self._computeObs()
         initial_info = self._computeInfo()
-        self.passing_flag = [False, False, False, False]
+        self.passing_flag = [False] * getattr(self, "_passing_flag_len", 4)
         return initial_obs, initial_info
 
     ################################################################################

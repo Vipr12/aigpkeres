@@ -1,136 +1,105 @@
-import os
-import time
-from datetime import datetime
+"""
+Evaluate a trained Stable-Baselines3 PPO checkpoint (vision + IMU, MultiInputPolicy).
+
+Example:
+  python test_racing.py --checkpoint log_dir/racing2/sb3_flythru_final.zip --episodes 3
+"""
+from __future__ import annotations
+
 import argparse
-import gymnasium as gym
-import numpy as np
-import torch
-from ppo import PPO
+import sys
+from pathlib import Path
 
-from gym_pybullet_drones.utils.Logger import Logger
-from gym_pybullet_drones.envs.HoverAviary import HoverAviary
-from gym_pybullet_drones.envs.MultiHoverAviary import MultiHoverAviary
+from stable_baselines3 import PPO
+
+_ROOT = Path(__file__).resolve().parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from aigp.racing_env_wrappers import FlattenRacingAction, VisionImuDictWrapper
 from gym_pybullet_drones.envs.FlyThruGateAvitary import FlyThruGateAvitary
-from gym_pybullet_drones.utils.utils import sync, str2bool
-from gym_pybullet_drones.utils.enums import ObservationType, ActionType
+from gym_pybullet_drones.envs.FlyThruGateProcedural import FlyThruGateProcedural
+from gym_pybullet_drones.utils.enums import ActionType, ObservationType
 
 
-#################################### Testing ###################################
-def test():
-    print("============================================================================================")
-
-    ################## hyperparameters ##################
-
-    # env_name = "CartPole-v1"
-    # has_continuous_action_space = False
-    # max_ep_len = 400
-    # action_std = None
-
-    # env_name = "LunarLander-v2"
-    # has_continuous_action_space = False
-    # max_ep_len = 300
-    # action_std = None
-
-    # env_name = "BipedalWalker-v2"
-    # has_continuous_action_space = True
-    # max_ep_len = 1500           # max timesteps in one episode
-    # action_std = 0.1            # set same std for action distribution which was used while saving
-
-    max_ep_len = 1000           # max timesteps in one episode
-    action_std = 0.1            # set same std for action distribution which was used while saving
-
-    render = True              # render environment on screen
-    frame_delay = 0             # if required; add delay b/w frames
-
-    total_test_episodes = 10    # total num of testing episodes
-
-    K_epochs = 80               # update policy for K epochs
-    eps_clip = 0.2              # clip parameter for PPO
-    gamma = 0.99                # discount factor
-
-    lr_actor = 0.0003           # learning rate for actor
-    lr_critic = 0.001           # learning rate for critic
-
-    #####################################################
-    DEFAULT_GUI = True
-    DEFAULT_RECORD_VIDEO = False
-    DEFAULT_OUTPUT_FOLDER = 'results'
-    DEFAULT_COLAB = False
-
-    DEFAULT_OBS = ObservationType('kin') # 'kin' or 'rgb'
-    DEFAULT_ACT = ActionType('rpm') # 'rpm' or 'pid' or 'vel' or 'one_d_rpm' or 'one_d_pid'
-    filename = os.path.join(DEFAULT_OUTPUT_FOLDER, 'recording_'+datetime.now().strftime("%m.%d.%Y_%H.%M.%S"))
-    if not os.path.exists(filename):
-        print(filename)
-        os.makedirs(filename+'/')
-
-    env = FlyThruGateAvitary(gui=DEFAULT_GUI,
-                           obs=DEFAULT_OBS,
-                           act=DEFAULT_ACT,
-                           record=DEFAULT_RECORD_VIDEO)
-
-    # state space dimension
-    state_dim = 36
-
-    # action space dimension
-
-    action_dim = 4
-
-    # initialize a PPO agent
-    ppo_agent = PPO(state_dim, action_dim, lr_actor, lr_critic, gamma, K_epochs, eps_clip, action_std)
-
-    # preTrained weights directory
-
-    random_seed = 0             #### set this to load a particular checkpoint trained on random seed
-    run_num_pretrained = 0      #### set this to load a particular checkpoint num
+def _make_eval_env(
+    *,
+    procedural: bool,
+    gui: bool,
+    difficulty: float,
+    dr_enabled: bool,
+    imu_noise_std: float,
+):
+    obs_t = ObservationType.RGB
+    act_t = ActionType.RPM
+    if procedural:
+        base = FlyThruGateProcedural(
+            gui=gui,
+            obs=obs_t,
+            act=act_t,
+            record=False,
+            verbose=gui,
+            difficulty=difficulty,
+            dr_enabled=dr_enabled,
+        )
+    else:
+        base = FlyThruGateAvitary(
+            gui=gui,
+            obs=obs_t,
+            act=act_t,
+            record=False,
+            verbose=gui,
+        )
+    env = VisionImuDictWrapper(base, imu_noise_std=imu_noise_std)
+    return FlattenRacingAction(env)
 
 
-    #checkpoint_path = "log_dir/5/3577_ppo_drone.pth"
-    #checkpoint_path = "log_dir/6/4436_ppo_drone.pth"
-    checkpoint_path = "log_dir/racing/72045_ppo_drone.pth"
-    print("loading network from : " + checkpoint_path)
+def test() -> None:
+    ap = argparse.ArgumentParser(description="Roll out SB3 vision+IMU policy on FlyThruGate")
+    ap.add_argument(
+        "--checkpoint",
+        type=str,
+        default="log_dir/racing2/sb3_flythru_final.zip",
+        help="Path to sb3_ppo*.zip or sb3_flythru_final.zip",
+    )
+    ap.add_argument("--episodes", type=int, default=3)
+    ap.add_argument("--gui", action="store_true")
+    ap.add_argument(
+        "--fixed-track",
+        action="store_true",
+        help="Use fixed FlyThruGateAvitary layout (default is procedural random track)",
+    )
+    ap.add_argument("--difficulty", type=float, default=0.35)
+    ap.add_argument("--dr", action="store_true", help="Domain randomization (procedural only)")
+    ap.add_argument("--imu-noise-std", type=float, default=0.0)
+    ap.add_argument("--max-steps", type=int, default=50_000, help="Safety cap per episode")
+    args = ap.parse_args()
 
-    ppo_agent.load(checkpoint_path)
+    procedural = not args.fixed_track
 
-    print("--------------------------------------------------------------------------------------------")
-
-    test_running_reward = 0
-
-    # for ep in range(1, total_test_episodes+1):
-    #     ep_reward = 0
-    #     state = env.reset()
-
-    obs, info = env.reset(seed=42, options={})
-    ep_reward = 0
-    start_time = datetime.now().replace(microsecond=0)
-    start = time.time()
-    for i in range((env.EPISODE_LEN_SEC+20)*env.CTRL_FREQ):
-        action = ppo_agent.select_action(obs)
-        action = np.expand_dims(action, axis=0)
-        obs, reward, terminated, truncated, info = env.step(action)
-        ep_reward += reward
-        env.render()
-        sync(i, start, env.CTRL_TIMESTEP)
-        if terminated:
-            break
-
-    # clear buffer
-    ppo_agent.buffer.clear()
-
-    test_running_reward +=  ep_reward
-    print('Episode: {} \t\t Reward: {}'.format(0, round(ep_reward, 2)))
-    ep_reward = 0
-
-    env.close()
-
-# print("============================================================================================")
-#
-# avg_test_reward = test_running_reward / total_test_episodes
-# avg_test_reward = round(avg_test_reward, 2)
-# print("average test reward : " + str(avg_test_reward))
-#
-# print("============================================================================================")
+    env = _make_eval_env(
+        procedural=procedural,
+        gui=args.gui,
+        difficulty=args.difficulty,
+        dr_enabled=args.dr,
+        imu_noise_std=float(args.imu_noise_std),
+    )
+    try:
+        model = PPO.load(args.checkpoint, env=env, print_system_info=False)
+        for ep in range(int(args.episodes)):
+            obs, _info = env.reset(seed=1000 + ep)
+            ep_reward = 0.0
+            steps = 0
+            terminated = truncated = False
+            while not (terminated or truncated) and steps < int(args.max_steps):
+                action, _states = model.predict(obs, deterministic=True)
+                obs, reward, terminated, truncated, _info = env.step(action)
+                ep_reward += float(reward)
+                steps += 1
+            print(f"Episode {ep + 1}: steps={steps} return={ep_reward:.2f}")
+    finally:
+        env.close()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     test()

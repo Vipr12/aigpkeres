@@ -26,7 +26,10 @@ class ActorCritic(nn.Module):
         super(ActorCritic, self).__init__()
 
         self.action_dim = action_dim
-        self.action_var = torch.full((action_dim,), action_std_init * action_std_init).to(device)
+        self.register_buffer(
+            "action_var",
+            torch.full((action_dim,), action_std_init * action_std_init, dtype=torch.float32),
+        )
         # actor
         self.actor = nn.Sequential(
                         nn.Linear(state_dim, 64),
@@ -46,12 +49,16 @@ class ActorCritic(nn.Module):
                     )
 
     def set_action_std(self, new_action_std):
-        self.action_var = torch.full((self.action_dim,), new_action_std * new_action_std).to(device)
-
+        self.action_var[:] = new_action_std * new_action_std
 
     def act(self, state):
+        dev = next(self.parameters()).device
+        if not isinstance(state, torch.Tensor):
+            state = torch.as_tensor(state, dtype=torch.float32, device=dev)
+        else:
+            state = state.to(dev)
         action_mean = self.actor(state)
-        cov_mat = torch.diag(self.action_var).unsqueeze(dim=0)
+        cov_mat = torch.diag(self.action_var).unsqueeze(dim=0).to(dev)
         dist = MultivariateNormal(action_mean, cov_mat)
 
         action = dist.sample()
@@ -60,12 +67,25 @@ class ActorCritic(nn.Module):
 
         return action.detach(), action_logprob.detach(), state_val.detach()
 
+    @torch.no_grad()
+    def mean_action(self, state: torch.Tensor) -> torch.Tensor:
+        if state.dim() == 1:
+            state = state.unsqueeze(0)
+        return self.actor(state.to(next(self.parameters()).device))
+
+    @torch.no_grad()
+    def value(self, state: torch.Tensor) -> torch.Tensor:
+        if state.dim() == 1:
+            state = state.unsqueeze(0)
+        dev = next(self.parameters()).device
+        return self.critic(state.to(dev)).squeeze(-1)
+
     def evaluate(self, state, action):
 
         action_mean = self.actor(state)
 
         action_var = self.action_var.expand_as(action_mean)
-        cov_mat = torch.diag_embed(action_var).to(device)
+        cov_mat = torch.diag_embed(action_var).to(state.device)
         dist = MultivariateNormal(action_mean, cov_mat)
 
         # For Single Action Environments.
@@ -78,6 +98,48 @@ class ActorCritic(nn.Module):
 
         return action_logprobs, state_values, dist_entropy
 
+
+class ActorCriticSB3Compat(nn.Module):
+    """Matches SB3 MlpPolicy (Gaussian mean = last linear, no tanh on mean). Used for MPPI export."""
+
+    def __init__(self, state_dim, action_dim, action_std_init):
+        super().__init__()
+        self.action_dim = action_dim
+        self.register_buffer(
+            "action_var",
+            torch.full((action_dim,), action_std_init * action_std_init, dtype=torch.float32),
+        )
+        self.actor = nn.Sequential(
+            nn.Linear(state_dim, 64),
+            nn.Tanh(),
+            nn.Linear(64, 64),
+            nn.Tanh(),
+            nn.Linear(64, action_dim),
+        )
+        self.critic = nn.Sequential(
+            nn.Linear(state_dim, 64),
+            nn.Tanh(),
+            nn.Linear(64, 64),
+            nn.Tanh(),
+            nn.Linear(64, 1),
+        )
+
+    def set_action_std(self, new_action_std):
+        self.action_var[:] = new_action_std * new_action_std
+
+    @torch.no_grad()
+    def mean_action(self, state: torch.Tensor) -> torch.Tensor:
+        if state.dim() == 1:
+            state = state.unsqueeze(0)
+        dev = next(self.parameters()).device
+        return self.actor(state.to(dev))
+
+    @torch.no_grad()
+    def value(self, state: torch.Tensor) -> torch.Tensor:
+        if state.dim() == 1:
+            state = state.unsqueeze(0)
+        dev = next(self.parameters()).device
+        return self.critic(state.to(dev)).squeeze(-1)
 
 
 class PPO:
